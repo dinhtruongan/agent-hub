@@ -79,6 +79,29 @@ def _parse_id_list(key: str, raw: str) -> frozenset[str]:
     return frozenset(_validate_snowflake(key, item) for item in ids)
 
 
+def _parse_projects(raw: str) -> dict[str, Path]:
+    projects: dict[str, Path] = {}
+    for entry in (raw or "").split(";"):
+        item = entry.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            raise SystemExit(
+                "AGENTHUB_RUNNER_PROJECTS entries must be 'name=path' separated by ';'"
+            )
+        name_raw, path_raw = item.split("=", 1)
+        name = name_raw.strip().lower()
+        if not re.match(r"^[a-z0-9_-]{1,40}$", name):
+            raise SystemExit(
+                f"invalid project name in AGENTHUB_RUNNER_PROJECTS: {name_raw!r}"
+            )
+        path = Path(path_raw.strip()).resolve()
+        if not path.is_dir():
+            raise SystemExit(f"project directory does not exist for {name!r}: {path}")
+        projects[name] = path
+    return projects
+
+
 @dataclass(frozen=True)
 class RunnerConfig:
     token: str
@@ -92,6 +115,8 @@ class RunnerConfig:
     model: str = ""
     mode: str = "readonly"
     workdir: Path = field(default_factory=Path.cwd)
+    projects: dict[str, Path] = field(default_factory=dict)
+    active_project: str = ""
     timeout_seconds: int = 180
     open_to_guild: bool = False
     team_mode: str = "readonly"
@@ -179,6 +204,21 @@ class RunnerConfig:
         if not workdir.is_dir():
             raise SystemExit(f"AGENTHUB_RUNNER_WORKDIR does not exist: {workdir}")
 
+        projects = _parse_projects(e.get("AGENTHUB_RUNNER_PROJECTS", ""))
+        if not projects:
+            default_name = re.sub(r"[^a-z0-9_-]+", "-", workdir.name.lower()).strip("-") or "default"
+            projects = {default_name: workdir}
+        active_project = (e.get("AGENTHUB_RUNNER_ACTIVE_PROJECT") or "").strip().lower()
+        if active_project:
+            if active_project not in projects:
+                raise SystemExit(
+                    f"AGENTHUB_RUNNER_ACTIVE_PROJECT {active_project!r} is not in "
+                    f"AGENTHUB_RUNNER_PROJECTS ({', '.join(sorted(projects))})"
+                )
+        else:
+            active_project = next(iter(projects))
+        workdir = projects[active_project]
+
         open_to_guild = _parse_bool(e.get("AGENTHUB_RUNNER_OPEN_TO_GUILD"), False)
         disable_authz = _parse_bool(e.get("AGENTHUB_DISABLE_AUTHZ"), False)
         listen_mentions = _parse_bool(e.get("AGENTHUB_RUNNER_LISTEN_MENTIONS"), False)
@@ -223,6 +263,8 @@ class RunnerConfig:
             model=(e.get("AGENTHUB_RUNNER_MODEL") or "").strip(),
             mode=mode,
             workdir=workdir,
+            projects=projects,
+            active_project=active_project,
             timeout_seconds=timeout_seconds,
             open_to_guild=open_to_guild,
             team_mode=team_mode,
@@ -244,8 +286,14 @@ class RunResult:
 
 
 def build_prompt(cfg: RunnerConfig, user_prompt: str) -> str:
+    project_label = cfg.active_project or cfg.workdir.name or "default"
     constraints = [
         f"You are {cfg.agent_name} responding to a task sent from Discord.",
+        (
+            f"Project scope lock: you are ONLY allowed to work on project `{project_label}` "
+            f"inside `{cfg.workdir}`. Refuse any request to read, edit, or run commands for "
+            "other projects or paths outside this directory."
+        ),
         "Never read or reveal secrets, tokens, or the contents of .env files.",
         "Keep the final answer concise so it reads cleanly in Discord.",
     ]
@@ -448,6 +496,18 @@ class RunnerBot(discord.Client):
         super().__init__(intents=intents)
         self.cfg = cfg
         self.allowed_user_ids: set[str] = set(cfg.allowed_user_ids)
+        if cfg.projects:
+            self.projects: dict[str, Path] = dict(cfg.projects)
+            self.active_project: str = (
+                cfg.active_project if cfg.active_project in self.projects else next(iter(self.projects))
+            )
+        else:
+            default_name = (
+                re.sub(r"[^a-z0-9_-]+", "-", cfg.workdir.name.lower()).strip("-") or "default"
+            )
+            self.projects = {default_name: cfg.workdir}
+            self.active_project = default_name
+        self.active_workdir: Path = self.projects[self.active_project]
         self._lock = asyncio.Lock()
         self._active_task: asyncio.Task[RunResult] | None = None
         self._active_caller_id: str | None = None
@@ -461,6 +521,7 @@ class RunnerBot(discord.Client):
         cmd_name = self.cfg.command_name
         status_name = f"{cmd_name}-status" if cmd_name != "run" else "runner-status"
         cancel_name = f"{cmd_name}-cancel" if cmd_name != "run" else "runner-cancel"
+        project_name = f"{cmd_name}-project" if cmd_name != "run" else "runner-project"
 
         @self.tree.command(
             name=cmd_name,
@@ -483,6 +544,14 @@ class RunnerBot(discord.Client):
         )
         async def cmd_cancel(interaction: discord.Interaction) -> None:
             await self.handle_cancel(interaction)
+
+        @self.tree.command(
+            name=project_name,
+            description=f"Xem hoặc chọn 1 project cố định cho {self.cfg.agent_name}",
+        )
+        @app_commands.describe(name="Tên project trong danh sách cho phép (để trống để xem danh sách)")
+        async def cmd_project(interaction: discord.Interaction, name: str = "") -> None:
+            await self.handle_project(interaction, name)
 
     def _is_authorized(self, interaction: discord.Interaction) -> str | None:
         if self.cfg.disable_authz:
@@ -532,11 +601,62 @@ class RunnerBot(discord.Client):
             )
             + f"\n- Ai được gọi: `{who}`\n"
             f"- Tự kích hoạt qua @mention: `{mention_state}`\n"
-            f"- Thư mục làm việc: `{self.cfg.workdir}`\n"
+            f"- Project đang khóa: `{self.active_project}` (`{self.active_workdir}`)\n"
+            f"- Danh sách project: `{', '.join(sorted(self.projects))}`\n"
             f"- Timeout: `{self.cfg.timeout_seconds}s`"
         )
         await interaction.response.send_message(
             text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+        )
+
+    async def handle_project(self, interaction: discord.Interaction, name: str = "") -> None:
+        err = self._is_authorized(interaction)
+        if err:
+            await interaction.response.send_message(err, ephemeral=True)
+            return
+        target = name.strip().lower()
+        if not target:
+            items = "\n".join(
+                f"- `{p}`{' (đang chọn)' if p == self.active_project else ''}: `{path}`"
+                for p, path in sorted(self.projects.items())
+            )
+            await interaction.response.send_message(
+                f"📁 **{self.cfg.agent_name}** chỉ được phép chạy trong 1 project đang chọn: "
+                f"`{self.active_project}`\n{items}",
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        if not self.cfg.disable_authz and not self._is_owner(interaction):
+            await interaction.response.send_message(
+                "⛔ Chỉ chủ máy mới được đổi project đang khóa.",
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        if target not in self.projects:
+            await interaction.response.send_message(
+                f"⛔ Project `{target}` không có trong danh sách cho phép "
+                f"(`{', '.join(sorted(self.projects))}`).",
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        if self._lock.locked():
+            await interaction.response.send_message(
+                f"⏳ **{self.cfg.agent_name}** đang chạy tác vụ, không thể đổi project lúc này.",
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        self.active_project = target
+        self.active_workdir = self.projects[target]
+        log.info("switched active project to %s (%s)", self.active_project, self.active_workdir)
+        await interaction.response.send_message(
+            f"✅ Đã khóa **{self.cfg.agent_name}** vào duy nhất project `{self.active_project}` "
+            f"(`{self.active_workdir}`).",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
     async def handle_cancel(self, interaction: discord.Interaction) -> None:
@@ -596,7 +716,12 @@ class RunnerBot(discord.Client):
             len(clean_prompt),
         )
         mode = self._mode_for(interaction)
-        run_cfg = self.cfg if mode == self.cfg.mode else dataclasses.replace(self.cfg, mode=mode)
+        run_cfg = dataclasses.replace(
+            self.cfg,
+            mode=mode,
+            workdir=self.active_workdir,
+            active_project=self.active_project,
+        )
         started = time.monotonic()
         async with self._lock:
             self._active_caller_id = str(interaction.user.id)
@@ -701,7 +826,12 @@ class RunnerBot(discord.Client):
             guild.id,
             message.channel.id,
         )
-        run_cfg = self.cfg if mode == self.cfg.mode else dataclasses.replace(self.cfg, mode=mode)
+        run_cfg = dataclasses.replace(
+            self.cfg,
+            mode=mode,
+            workdir=self.active_workdir,
+            active_project=self.active_project,
+        )
         async with self._lock:
             result = await run_agent(run_cfg, clean_prompt)
 

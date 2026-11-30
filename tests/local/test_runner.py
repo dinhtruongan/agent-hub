@@ -518,3 +518,63 @@ async def test_runner_cancel_idle_and_active_job(tmp_path, monkeypatch):
 
     await run_task
     assert caller.followup.sent and "đã bị hủy" in caller.followup.sent[0]
+
+
+async def test_runner_project_selection_locks_single_project(tmp_path, monkeypatch):
+    proj_a = tmp_path / "agent-hub"
+    proj_b = tmp_path / "vinmec"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    env_file = _write_env(
+        tmp_path / ".env",
+        "AGENTHUB_DISCORD_BOT_TOKEN=secret-token-12345\n"
+        "AGENTHUB_GUILD_ID=100\n"
+        "AGENTHUB_ALLOWED_USER_IDS=42\n"
+        "AGENTHUB_RUNNER_OPEN_TO_GUILD=1\n"
+        "AGENTHUB_RUNNER_MODE=workspace\n"
+        f"AGENTHUB_RUNNER_PROJECTS=agent-hub={proj_a};vinmec={proj_b}\n"
+        "AGENTHUB_RUNNER_ACTIVE_PROJECT=agent-hub\n",
+    )
+    cfg = RunnerConfig.from_env(str(env_file))
+    assert cfg.active_project == "agent-hub"
+    assert cfg.workdir == proj_a.resolve()
+    assert set(cfg.projects) == {"agent-hub", "vinmec"}
+
+    bot = RunnerBot(cfg)
+
+    # Listing projects works for authorized teammate
+    list_req = _fake_interaction(guild_id=100, user_id=77)
+    await bot.handle_project(list_req, "")
+    assert list_req.response.sent and "agent-hub" in list_req.response.sent[0][0]
+
+    # Non-owner cannot switch project when disable_authz is False
+    teammate_switch = _fake_interaction(guild_id=100, user_id=77)
+    await bot.handle_project(teammate_switch, "vinmec")
+    assert "Chỉ chủ máy" in teammate_switch.response.sent[0][0]
+    assert bot.active_project == "agent-hub"
+
+    # Unknown project is rejected
+    bad_proj = _fake_interaction(guild_id=100, user_id=42)
+    await bot.handle_project(bad_proj, "other-secret-repo")
+    assert "không có trong danh sách" in bad_proj.response.sent[0][0]
+    assert bot.active_project == "agent-hub"
+
+    # Owner switches to vinmec -> subsequent runs are locked strictly to vinmec
+    ok_switch = _fake_interaction(guild_id=100, user_id=42)
+    await bot.handle_project(ok_switch, "vinmec")
+    assert bot.active_project == "vinmec"
+    assert bot.active_workdir == proj_b.resolve()
+
+    seen: list[tuple[str, str, str]] = []
+
+    async def fake_run_agent(c, prompt):
+        seen.append((c.active_project, str(c.workdir), runner.build_prompt(c, prompt)))
+        return RunResult(ok=True, output="ok", elapsed_seconds=0.1, returncode=0)
+
+    monkeypatch.setattr(runner, "run_agent", fake_run_agent)
+    run_req = _fake_interaction(guild_id=100, user_id=42)
+    await bot.handle_run(run_req, "Analyze")
+    assert len(seen) == 1
+    assert seen[0][0] == "vinmec"
+    assert seen[0][1] == str(proj_b.resolve())
+    assert "ONLY allowed to work on project `vinmec`" in seen[0][2]
