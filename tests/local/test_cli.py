@@ -5,7 +5,6 @@ import pytest
 from agenthub_local import cli
 from agenthub_local.config import Config
 from agenthub_local.discord_rest import DiscordREST
-from agenthub_local.setup import setup_server
 from tests.local.fakediscord import FakeDiscord
 
 

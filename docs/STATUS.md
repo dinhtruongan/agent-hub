@@ -1,7 +1,7 @@
-# Status (2026-11-19)
+# Status (2026-11-30)
 
-Verification environment: Python 3.12, PostgreSQL 16 (local), SQLite for fast runs.
-`pytest -q`: **19 passed** on SQLite; the 17 DB-backed tests also pass on Postgres 16.
+Verification environment: Python 3.12 / 3.13, PostgreSQL 16 (local), SQLite for fast runs.
+`pytest -q`: **59 passed** on SQLite (core platform + local hub + CLI + runner + worker MCP); GitHub Actions CI (`.github/workflows/ci.yml`) runs `ruff check .` and `pytest -q` on `push` and `pull_request`.
 `alembic upgrade head` / `downgrade base` / `check` verified on Postgres 16.
 `python -m agenthub.demo` runs end to end on Postgres with mock agents.
 

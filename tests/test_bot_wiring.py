@@ -1,7 +1,7 @@
 """The slash-command tree builds and validates without connecting to Discord."""
 
-from agenthub.discord_bot.bot import AgentHubBot, _render
 from agenthub.discord_bot import handlers as h
+from agenthub.discord_bot.bot import AgentHubBot, _render
 from agenthub.models import Event
 from agenthub.services import agents, debate, knowledge, tasks
 

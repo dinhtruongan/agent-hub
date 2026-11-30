@@ -347,6 +347,43 @@ def split_discord_messages(text: str, limit: int = DISCORD_MAX_CONTENT) -> list[
     return chunks
 
 
+async def kill_process_tree(proc: asyncio.subprocess.Process) -> None:
+    if proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=3.0)
+        return
+    except TimeoutError:
+        pass
+    if os.name == "nt" and proc.pid:
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill",
+                "/T",
+                "/F",
+                "/PID",
+                str(proc.pid),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(killer.wait(), timeout=5.0)
+        except (OSError, TimeoutError):
+            pass
+    if proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+    try:
+        await asyncio.wait_for(proc.communicate(), timeout=3.0)
+    except (TimeoutError, ProcessLookupError):
+        pass
+
+
 async def run_agent(cfg: RunnerConfig, prompt: str) -> RunResult:
     argv = build_command(cfg, prompt)
     started = time.monotonic()
@@ -371,9 +408,11 @@ async def run_agent(cfg: RunnerConfig, prompt: str) -> RunResult:
             proc.communicate(),
             timeout=cfg.timeout_seconds + 15,
         )
+    except asyncio.CancelledError:
+        await kill_process_tree(proc)
+        raise
     except TimeoutError:
-        proc.kill()
-        await proc.communicate()
+        await kill_process_tree(proc)
         return RunResult(
             ok=False,
             output=f"Hết thời gian chờ ({cfg.timeout_seconds}s) khi chạy `{cfg.agent_name}`.",
@@ -410,6 +449,8 @@ class RunnerBot(discord.Client):
         self.cfg = cfg
         self.allowed_user_ids: set[str] = set(cfg.allowed_user_ids)
         self._lock = asyncio.Lock()
+        self._active_task: asyncio.Task[RunResult] | None = None
+        self._active_caller_id: str | None = None
         self.tree = app_commands.CommandTree(self)
         self.tree.allowed_contexts = app_commands.AppCommandContext(
             guild=True, dm_channel=False, private_channel=False,
@@ -419,6 +460,7 @@ class RunnerBot(discord.Client):
     def _register_commands(self) -> None:
         cmd_name = self.cfg.command_name
         status_name = f"{cmd_name}-status" if cmd_name != "run" else "runner-status"
+        cancel_name = f"{cmd_name}-cancel" if cmd_name != "run" else "runner-cancel"
 
         @self.tree.command(
             name=cmd_name,
@@ -434,6 +476,13 @@ class RunnerBot(discord.Client):
         )
         async def cmd_status(interaction: discord.Interaction) -> None:
             await self.handle_status(interaction)
+
+        @self.tree.command(
+            name=cancel_name,
+            description=f"Hủy tác vụ đang chạy của {self.cfg.agent_name}",
+        )
+        async def cmd_cancel(interaction: discord.Interaction) -> None:
+            await self.handle_cancel(interaction)
 
     def _is_authorized(self, interaction: discord.Interaction) -> str | None:
         if self.cfg.disable_authz:
@@ -490,6 +539,37 @@ class RunnerBot(discord.Client):
             text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
         )
 
+    async def handle_cancel(self, interaction: discord.Interaction) -> None:
+        err = self._is_authorized(interaction)
+        if err:
+            await interaction.response.send_message(err, ephemeral=True)
+            return
+        if self._active_task is None or self._active_task.done():
+            await interaction.response.send_message(
+                f"ℹ️ **{self.cfg.agent_name}** hiện không có tác vụ nào đang chạy.",
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        can_cancel = (
+            self.cfg.disable_authz
+            or self._is_owner(interaction)
+            or str(interaction.user.id) == self._active_caller_id
+        )
+        if not can_cancel:
+            await interaction.response.send_message(
+                "⛔ Chỉ chủ máy hoặc người khởi tạo tác vụ mới được hủy.",
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        self._active_task.cancel()
+        await interaction.response.send_message(
+            f"🛑 Đã gửi lệnh hủy tác vụ đang chạy của **{self.cfg.agent_name}**.",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
     async def handle_run(self, interaction: discord.Interaction, prompt: str) -> None:
         err = self._is_authorized(interaction)
         if err:
@@ -517,8 +597,21 @@ class RunnerBot(discord.Client):
         )
         mode = self._mode_for(interaction)
         run_cfg = self.cfg if mode == self.cfg.mode else dataclasses.replace(self.cfg, mode=mode)
+        started = time.monotonic()
         async with self._lock:
-            result = await run_agent(run_cfg, clean_prompt)
+            self._active_caller_id = str(interaction.user.id)
+            self._active_task = asyncio.create_task(run_agent(run_cfg, clean_prompt))
+            try:
+                result = await self._active_task
+            except asyncio.CancelledError:
+                result = RunResult(
+                    ok=False,
+                    output="🛑 Tác vụ đã bị hủy bởi người dùng.",
+                    elapsed_seconds=time.monotonic() - started,
+                )
+            finally:
+                self._active_task = None
+                self._active_caller_id = None
 
         status_icon = "✅" if result.ok else "⚠️"
         prompt_preview = clean_prompt.replace("\n", " ")[:120]

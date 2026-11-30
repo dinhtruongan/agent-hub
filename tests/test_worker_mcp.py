@@ -29,8 +29,8 @@ async def test_three_workers_use_the_same_hub(world):
             client.headers.update(worker)
             mcp = build(client)
 
-            async def call(tool, **args):
-                result = await mcp.call_tool(tool, args)
+            async def call(tool, _mcp=mcp, **args):
+                result = await _mcp.call_tool(tool, args)
                 content = result[0] if isinstance(result, tuple) else result
                 return json.loads(content[0].text)
 

@@ -474,3 +474,47 @@ async def test_runner_trusted_bot_ids_and_bot_mode(tmp_path, monkeypatch):
     assert await bot.handle_mention(msg(999)) is False
     assert await bot.handle_mention(msg(600)) is True
     assert seen == ["workspace"]
+
+
+async def test_runner_cancel_idle_and_active_job(tmp_path, monkeypatch):
+    import asyncio
+
+    cfg = RunnerConfig(
+        token="tok-secret-999",
+        guild_id="100",
+        allowed_user_ids=frozenset({"42"}),
+        workdir=tmp_path,
+        mode="workspace",
+        open_to_guild=True,
+    )
+    bot = RunnerBot(cfg)
+
+    # Idle cancel reports no active job
+    idle_req = _fake_interaction(guild_id=100, user_id=42)
+    await bot.handle_cancel(idle_req)
+    assert idle_req.response.sent and "không có tác vụ" in idle_req.response.sent[0][0]
+
+    started = asyncio.Event()
+
+    async def slow_agent(c, prompt):
+        started.set()
+        await asyncio.sleep(30)
+        return RunResult(ok=True, output="never", elapsed_seconds=30.0, returncode=0)
+
+    monkeypatch.setattr(runner, "run_agent", slow_agent)
+    caller = _fake_interaction(guild_id=100, user_id=77)
+    run_task = asyncio.create_task(bot.handle_run(caller, "Long job"))
+    await started.wait()
+
+    # Another non-owner teammate cannot cancel someone else's job
+    other = _fake_interaction(guild_id=100, user_id=88)
+    await bot.handle_cancel(other)
+    assert other.response.sent and "Chỉ chủ máy" in other.response.sent[0][0]
+
+    # Owner can cancel the running job
+    owner = _fake_interaction(guild_id=100, user_id=42)
+    await bot.handle_cancel(owner)
+    assert owner.response.sent and "hủy tác vụ" in owner.response.sent[0][0]
+
+    await run_task
+    assert caller.followup.sent and "đã bị hủy" in caller.followup.sent[0]
