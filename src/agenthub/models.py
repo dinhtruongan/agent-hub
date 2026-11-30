@@ -146,6 +146,7 @@ class AgentDefinition(Base):
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(64))
+    worker_key_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     description: Mapped[str] = mapped_column(Text, default="")
     role: Mapped[str] = mapped_column(String(64), default="generalist")
     provider: Mapped[str] = mapped_column(String(32))

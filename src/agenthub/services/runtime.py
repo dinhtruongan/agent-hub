@@ -121,19 +121,22 @@ async def run(
 
     session = await _get_or_create_session(db, agent, requested_by, session_id, task_id, debate_id)
     pkg = await ctx_svc.build_package(db, agent.project_id, task_id)
-    memory = await agent_svc._memory_internal(db, agent.id)
+    private_run = requested_by == agent.owner_id and not shared
     system_parts = [
         f"You are agent '{agent.name}' (role: {agent.role}).",
         agent.system_instructions or "",
         GUARDRAILS,
         pkg.render(),
     ]
-    if memory:
-        system_parts.append("-- Your private notes --\n" + "\n".join(f"{k}: {v}" for k, v in memory.items()))
+    if private_run:
+        memory = await agent_svc._memory_internal(db, agent.id)
+        if memory:
+            system_parts.append("-- Your private notes --\n" + "\n".join(f"{k}: {v}" for k, v in memory.items()))
     system = "\n\n".join(x for x in system_parts if x)
 
     history: list[Message] = []
-    if include_history:
+    # A shared run can reuse a session previously used for a private request.
+    if include_history and not shared:
         rows = list(await db.scalars(
             select(ConversationMessage).where(ConversationMessage.session_id == session.id)
             .order_by(ConversationMessage.created_at.desc()).limit(HISTORY_LIMIT)

@@ -74,13 +74,16 @@ async def _next_short_id(db: AsyncSession) -> int:
     return c.value
 
 
-async def get_task(db: AsyncSession, ref: str | int) -> Task:
+async def get_task(db: AsyncSession, ref: str | int, *, lock: bool = False) -> Task:
     t = None
     if isinstance(ref, int) or (isinstance(ref, str) and ref.upper().removeprefix("AH-").isdigit()):
         n = ref if isinstance(ref, int) else int(ref.upper().removeprefix("AH-"))
-        t = await db.scalar(select(Task).where(Task.short_id == n))
+        query = select(Task).where(Task.short_id == n)
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        t = await db.scalar(query)
     else:
-        t = await db.get(Task, ref)
+        t = await db.get(Task, ref, with_for_update=True if lock else None, populate_existing=lock)
     if t is None:
         raise NotFound(f"task {ref} not found")
     return t
@@ -160,15 +163,30 @@ async def assign(db: AsyncSession, p: Principal, task_ref: str, agent_ids: list[
 
 
 async def start(db: AsyncSession, p: Principal, task_ref: str) -> Task:
-    t = await get_task(db, task_ref)
+    t = await get_task(db, task_ref, lock=True)
     await _require_owner_or_maintainer(db, p, t, "task.start")
+    return await _start(db, t, user_id=p.user_id)
+
+
+async def claim_worker_task(db: AsyncSession, t: Task, agent_id: str) -> Task:
+    if t.assigned_agent_ids != [agent_id]:
+        raise Forbidden("worker task must be assigned to this agent alone")
+    if t.state == S.in_progress:
+        return t
+    return await _start(db, t, agent_id=agent_id)
+
+
+async def _start(
+    db: AsyncSession, t: Task, *, user_id: str | None = None, agent_id: str | None = None,
+) -> Task:
     for dep_id in t.depends_on or []:
         dep = await db.get(Task, dep_id)
         if dep is None or dep.state != TaskState.completed:
-            await _transition(db, t, TaskState.blocked, user_id=p.user_id,
-                              note=f"waiting on dependency AH-{dep.short_id if dep else '?'}")
+            if t.state != S.blocked:
+                await _transition(db, t, TaskState.blocked, user_id=user_id, agent_id=agent_id,
+                                  note=f"waiting on dependency AH-{dep.short_id if dep else '?'}")
             return t
-    await _transition(db, t, TaskState.in_progress, user_id=p.user_id)
+    await _transition(db, t, TaskState.in_progress, user_id=user_id, agent_id=agent_id)
     return t
 
 
@@ -181,7 +199,7 @@ async def submit_handoff(
     open_questions (list[str]), context_version (int), referenced_record_ids (list[str]),
     next_steps (list[str])
     """
-    t = await get_task(db, task_ref)
+    t = await get_task(db, task_ref, lock=True)
     agent = await agent_svc.get_agent(db, agent_id)
     await authz.require_execute(db, p, agent)
     if agent_id not in (t.assigned_agent_ids or []):

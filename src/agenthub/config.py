@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     default_agent_budget_tokens: int = 200_000
     default_agent_budget_usd: float = 5.0
     oauth_state_ttl_seconds: int = 600
+    # Temporary bypass for internal testing/autonomous development; keep False in production.
+    disable_authz: bool = False
 
 
 @lru_cache

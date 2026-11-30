@@ -39,7 +39,7 @@ async def _run(interaction: discord.Interaction, fn, *args, ephemeral: bool = Fa
             log.exception("command failed")
             text = "⛔ internal error (logged)"
     await interaction.followup.send(h.clip(text), ephemeral=ephemeral,
-                                    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False))
+                                    allowed_mentions=discord.AllowedMentions.none())
 
 
 class AgentHubBot(discord.Client):
@@ -47,6 +47,9 @@ class AgentHubBot(discord.Client):
         intents = discord.Intents.default()  # no privileged message-content intent needed
         super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
+        self.tree.allowed_contexts = app_commands.AppCommandContext(
+            guild=True, dm_channel=False, private_channel=False,
+        )
 
     async def setup_hook(self) -> None:
         register(self.tree)
@@ -138,7 +141,7 @@ def register(tree: app_commands.CommandTree) -> None:
 
     @agent.command(name="list", description="List agents in the project")
     async def a_list(i: discord.Interaction, project_name: str | None = None) -> None:
-        await _run(i, h.agent_list, project_name)
+        await _run(i, h.agent_list, project_name, ephemeral=True)
 
     @agent.command(name="grant", description="Let someone execute/collaborate with your agent")
     async def a_grant(i: discord.Interaction, agent_name: str, user: discord.Member,
@@ -147,7 +150,20 @@ def register(tree: app_commands.CommandTree) -> None:
 
     @agent.command(name="ask", description="Ask an agent (yours or granted)")
     async def a_ask(i: discord.Interaction, agent_name: str, prompt: str, task_key: str | None = None) -> None:
-        await _run(i, h.agent_ask, agent_name, prompt, task_key)
+        await _run(i, h.agent_ask, agent_name, prompt, task_key, ephemeral=True)
+
+    @agent.command(name="status", description="Show an agent's profile and availability")
+    async def a_status(i: discord.Interaction, agent_name: str) -> None:
+        await _run(i, h.agent_status, agent_name, ephemeral=True)
+
+    @agent.command(name="worker-key", description="Issue or rotate the private MCP key for your agent")
+    async def a_worker_key(i: discord.Interaction, agent_name: str) -> None:
+        await _run(i, h.agent_worker_key, agent_name, ephemeral=True)
+
+    @agent.command(name="availability", description="Pause or resume new runs of your agent")
+    @app_commands.choices(status=[app_commands.Choice(name=s, value=s) for s in ("active", "paused")])
+    async def a_availability(i: discord.Interaction, agent_name: str, status: str) -> None:
+        await _run(i, h.agent_set_availability, agent_name, status, ephemeral=True)
 
     @kn.command(name="propose", description="Propose a knowledge record")
     @app_commands.choices(kind=[app_commands.Choice(name=x, value=x) for x in
@@ -163,7 +179,7 @@ def register(tree: app_commands.CommandTree) -> None:
 
     @kn.command(name="list", description="List knowledge")
     async def k_list(i: discord.Interaction, status: str = "verified", project_name: str | None = None) -> None:
-        await _run(i, h.kn_list, status, project_name)
+        await _run(i, h.kn_list, status, project_name, ephemeral=True)
 
     @task.command(name="create", description="Create a task; criteria separated by ';'")
     async def t_create(i: discord.Interaction, title: str, objectives: str = "", criteria: str = "",
@@ -174,9 +190,27 @@ def register(tree: app_commands.CommandTree) -> None:
     async def t_assign(i: discord.Interaction, task_key: str, agents: str) -> None:
         await _run(i, h.task_assign, task_key, agents)
 
+    @task.command(name="start", description="Start an assigned task")
+    async def t_start(i: discord.Interaction, task_key: str) -> None:
+        await _run(i, h.task_start, task_key, ephemeral=True)
+
+    @task.command(name="handoff", description="Submit an assigned agent's summary for review")
+    async def t_handoff(i: discord.Interaction, task_key: str, agent_name: str, summary: str,
+                        context_version: int) -> None:
+        await _run(i, h.task_handoff, task_key, agent_name, summary, context_version,
+                   ephemeral=True)
+
     @task.command(name="status", description="Show task state, evidence and history")
     async def t_status(i: discord.Interaction, task_key: str) -> None:
-        await _run(i, h.task_status, task_key)
+        await _run(i, h.task_status, task_key, ephemeral=True)
+
+    @task.command(name="list", description="List the project's tasks")
+    async def t_list(i: discord.Interaction, project_name: str | None = None) -> None:
+        await _run(i, h.task_list, project_name, ephemeral=True)
+
+    @task.command(name="evidence", description="Record evidence you verified (maintainers)")
+    async def t_evidence(i: discord.Interaction, task_key: str, reference: str, passed: bool) -> None:
+        await _run(i, h.task_evidence, task_key, reference, passed, ephemeral=True)
 
     @task.command(name="approve", description="Approve a task in review (maintainers)")
     async def t_approve(i: discord.Interaction, task_key: str, all_criteria_met: bool, note: str = "") -> None:
@@ -184,8 +218,14 @@ def register(tree: app_commands.CommandTree) -> None:
 
     @deb.command(name="start", description="Run a bounded debate: 'a1:proposer, a2:critic, a3:synthesizer'")
     async def d_start(i: discord.Interaction, problem: str, participants: str, rounds: int = 2,
-                      budget_tokens: int = 50_000, project_name: str | None = None) -> None:
-        await _run(i, h.debate_start, problem, participants, rounds, budget_tokens, project_name)
+                      budget_tokens: int = 50_000, project_name: str | None = None,
+                      task_key: str | None = None) -> None:
+        await _run(i, h.debate_start, problem, participants, rounds, budget_tokens, project_name,
+                   task_key, ephemeral=True)
+
+    @deb.command(name="status", description="Show a debate's status and summary")
+    async def d_status(i: discord.Interaction, debate_id: str) -> None:
+        await _run(i, h.debate_status, debate_id, ephemeral=True)
 
     @deb.command(name="approve", description="Approve a debate outcome as a verified decision")
     async def d_approve(i: discord.Interaction, debate_id: str, decision: str) -> None:
@@ -197,10 +237,17 @@ def register(tree: app_commands.CommandTree) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    token = get_settings().discord_bot_token
+    settings = get_settings()
+    token = settings.discord_bot_token.strip()
     if not token:
         raise SystemExit("AGENTHUB_DISCORD_BOT_TOKEN is not set")
-    AgentHubBot().run(token, log_handler=None)
+    gid = settings.discord_guild_id
+    if gid and not (gid.isascii() and gid.isdecimal() and len(gid) <= 20 and 0 < int(gid) < 2**64):
+        raise SystemExit("AGENTHUB_DISCORD_GUILD_ID must be a positive Discord ID")
+    try:
+        AgentHubBot().run(token, log_handler=None)
+    except discord.LoginFailure:
+        raise SystemExit("Discord rejected the login. Check AGENTHUB_DISCORD_BOT_TOKEN.") from None
 
 
 if __name__ == "__main__":

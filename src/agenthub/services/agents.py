@@ -20,7 +20,7 @@ from agenthub.models import (
     utcnow,
 )
 from agenthub.providers.base import known_providers
-from agenthub.security import decrypt_secret, encrypt_secret, fingerprint
+from agenthub.security import decrypt_secret, encrypt_secret, fingerprint, new_api_key
 from agenthub.services import audit
 
 # Fields an owner may change via update_agent. Owner, project and usage counters are not editable.
@@ -32,6 +32,13 @@ EDITABLE = {
 
 # Tools the platform actually implements. Anything else is rejected rather than silently stored.
 KNOWN_TOOLS = {"knowledge.read", "knowledge.propose", "task.handoff", "memory.write"}
+
+
+async def issue_worker_key(db: AsyncSession, principal: Principal, agent: AgentDefinition) -> str:
+    await authz.require_owner(db, principal, agent, "worker.key.issue")
+    key, agent.worker_key_hash = new_api_key()
+    await audit.record(db, principal.user_id, "worker.key.issue", "agent", agent.id, allowed=True)
+    return key
 
 
 def public_view(agent: AgentDefinition) -> dict[str, Any]:

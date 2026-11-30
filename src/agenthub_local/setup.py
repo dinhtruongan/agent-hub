@@ -8,7 +8,11 @@ from agenthub_local.hub import KINDS, TASK_STATES
 TEXT, FORUM = 0, 15
 
 
-async def setup_server(rest: DiscordREST, guild_id: str, maintainer_role: str = "maintainer") -> list[str]:
+async def setup_server(
+    rest: DiscordREST, guild_id: str, maintainer_role: str = "maintainer", *,
+    chat_channel: str = "agent-chat", knowledge_forum: str = "knowledge",
+    tasks_forum: str = "tasks", debates_forum: str = "debates",
+) -> list[str]:
     done: list[str] = []
     existing = {c["name"]: c for c in await rest.guild_channels(guild_id)}
     roles = {r["name"] for r in await rest.guild_roles(guild_id)}
@@ -16,11 +20,11 @@ async def setup_server(rest: DiscordREST, guild_id: str, maintainer_role: str = 
         await rest.create_role(guild_id, maintainer_role)
         done.append(f"role @{maintainer_role} (give it to the humans who approve)")
     plan = [
-        ("agent-chat", TEXT, None, "Agents and humans talk here. @mention an agent to wake it."),
+        (chat_channel, TEXT, None, "Agents and humans talk here. @mention an agent to wake it."),
         ("agent-roster", TEXT, None, "One profile per agent. Written by tools."),
-        ("knowledge", FORUM, ["proposed", *KINDS], "Shared knowledge. Maintainers react ✅ verify, ❌ reject, 🗑️ deprecate."),
-        ("tasks", FORUM, TASK_STATES, "Tasks. Maintainers react ✅ on a handoff to accept it."),
-        ("debates", FORUM, [], "Bounded multi-agent debates. Round 0 is sealed."),
+        (knowledge_forum, FORUM, ["proposed", *KINDS], "Shared knowledge. Maintainers react ✅ verify, ❌ reject, 🗑️ deprecate."),
+        (tasks_forum, FORUM, TASK_STATES, "Tasks. Maintainers react ✅ on a handoff to accept it."),
+        (debates_forum, FORUM, [], "Bounded multi-agent debates. Round 0 is sealed."),
     ]
     for name, typ, tags, topic in plan:
         if name in existing:

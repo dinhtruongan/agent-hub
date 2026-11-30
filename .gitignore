@@ -1,7 +1,10 @@
 .venv/
 __pycache__/
 *.pyc
-.env
+.env*
+.agenthub.env
+agenthub.env
+.agenthub-workers/
 *.db
 .pytest_cache/
 .ruff_cache/

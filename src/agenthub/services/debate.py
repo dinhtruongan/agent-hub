@@ -26,6 +26,7 @@ from agenthub.models import (
     DebateTurn,
     KnowledgeKind,
     Project,
+    Task,
 )
 from agenthub.services import agents as agent_svc
 from agenthub.services import audit, bus, knowledge, runtime
@@ -56,6 +57,14 @@ async def create(
     await authz.require_member(db, p, project_id)
     if not 0 <= max_rounds <= 5:
         raise ValueError("max_rounds must be 0..5")
+    if budget_tokens < 1:
+        raise ValueError("budget_tokens must be positive")
+    if task_id is not None:
+        task = await db.get(Task, task_id)
+        if task is None or task.project_id != project_id:
+            raise NotFound("task not in project")
+    if len({x["agent_id"] for x in participants}) != len(participants):
+        raise ValueError("each debate participant must be a distinct agent")
     roles = [x["role"] for x in participants]
     if set(roles) - ROLES:
         raise ValueError(f"unknown roles: {sorted(set(roles) - ROLES)}")
@@ -187,10 +196,10 @@ async def run(db: AsyncSession, p: Principal, debate_id: str) -> Debate:
     if not d.stop_reason:
         d.stop_reason = "max_rounds"
 
-    # Synthesis (runs even after a budget stop so the humans get a summary; capped small).
+    # The recorded proposals provide a summary even when the budget cannot fund synthesis.
     synthesis: dict[str, Any] = {}
     synth_turn = None
-    if len(ok) >= 1:
+    if ok and not _over_budget(d):
         body = "\n\n".join(_wrap(agents[t.agent_id].name, f"{t.role}/{t.kind}/r{t.round}", t.content)
                            for t in transcript if t.status == "ok")
         prompt = (

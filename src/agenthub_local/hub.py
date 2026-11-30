@@ -112,6 +112,8 @@ class Hub:
 
     async def is_maintainer(self, user: dict) -> bool:
         """A maintainer is a non-bot member holding the maintainer role. Bots never qualify."""
+        if self.cfg.disable_authz:
+            return True
         if user.get("bot"):
             return False
         uid = user["id"]

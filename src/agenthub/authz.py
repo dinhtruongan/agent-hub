@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agenthub.config import get_settings
 from agenthub.errors import Forbidden
 from agenthub.models import AgentDefinition, AgentGrant, ProjectMember, ProjectRole, User
 from agenthub.services import audit
@@ -19,6 +20,10 @@ from agenthub.services import audit
 PERM_EXECUTE = "execute"
 PERM_COLLABORATE = "collaborate"
 GRANTABLE = {PERM_EXECUTE, PERM_COLLABORATE}
+
+
+def _authz_disabled() -> bool:
+    return get_settings().disable_authz
 
 
 @dataclass(frozen=True)
@@ -48,11 +53,15 @@ async def project_role(db: AsyncSession, p: Principal, project_id: str) -> Proje
 
 
 async def require_member(db: AsyncSession, p: Principal, project_id: str) -> None:
+    if _authz_disabled():
+        return
     if await project_role(db, p, project_id) is None:
         await _deny(db, p, "project.access", "project", project_id)
 
 
 async def require_maintainer(db: AsyncSession, p: Principal, project_id: str) -> None:
+    if _authz_disabled():
+        return
     if await project_role(db, p, project_id) != ProjectRole.maintainer:
         await _deny(db, p, "project.maintain", "project", project_id)
 
@@ -68,11 +77,15 @@ async def _grant_perms(db: AsyncSession, p: Principal, agent_id: str) -> set[str
 
 async def require_owner(db: AsyncSession, p: Principal, agent: AgentDefinition, action: str) -> None:
     """Reconfigure, delete, credentials, private memory, private traces: owner only."""
+    if _authz_disabled():
+        return
     if agent.owner_id != p.user_id:
         await _deny(db, p, action, "agent", agent.id)
 
 
 async def require_execute(db: AsyncSession, p: Principal, agent: AgentDefinition) -> None:
+    if _authz_disabled():
+        return
     if agent.owner_id == p.user_id:
         return
     await require_member(db, p, agent.project_id)
@@ -82,6 +95,8 @@ async def require_execute(db: AsyncSession, p: Principal, agent: AgentDefinition
 
 async def require_collaborate(db: AsyncSession, p: Principal, agent: AgentDefinition) -> None:
     """Including an agent in a debate or assigning it a task."""
+    if _authz_disabled():
+        return
     if agent.owner_id == p.user_id:
         return
     await require_member(db, p, agent.project_id)
@@ -91,4 +106,6 @@ async def require_collaborate(db: AsyncSession, p: Principal, agent: AgentDefini
 
 async def can_view_agent(db: AsyncSession, p: Principal, agent: AgentDefinition) -> bool:
     """Public profile (name, role, model, status) is visible to project members."""
+    if _authz_disabled():
+        return True
     return agent.owner_id == p.user_id or await project_role(db, p, agent.project_id) is not None

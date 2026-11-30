@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agenthub.api.deps import get_db, get_principal
+from agenthub.api.worker import router as worker_router
 from agenthub.authz import Principal
 from agenthub.config import get_settings
 from agenthub.db import get_sessionmaker
@@ -32,6 +33,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AgentHub", version="0.1.0", lifespan=lifespan)
+app.include_router(worker_router)
 
 
 @app.exception_handler(AgentHubError)

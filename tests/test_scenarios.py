@@ -29,6 +29,33 @@ async def mk(world, owner, name, **kw):
     return a
 
 
+async def test_private_memory_and_history_stay_out_of_shared_and_delegated_runs(world, monkeypatch):
+    db, owner, delegate = world.db, world.p("A"), world.p("B")
+    agent = await mk(world, "A", "private")
+    await agents.memory_put(db, owner, agent.id, "note", "private-note")
+    await agents.grant(db, owner, agent.id, delegate.user_id, ["execute"])
+    await db.commit()
+
+    adapter = runtime.get_adapter("mock")
+    complete = adapter.complete
+    calls = []
+
+    async def capture(**kwargs):
+        calls.append((kwargs["system"], [message.content for message in kwargs["messages"]]))
+        return await complete(**kwargs)
+
+    monkeypatch.setattr(runtime, "get_adapter", lambda _: adapter)
+    monkeypatch.setattr(adapter, "complete", capture)
+    first = await runtime.execute(db, owner, agent.id, "private-prompt")
+    await runtime.execute(db, owner, agent.id, "shared-prompt", session_id=first.session_id,
+                          shared=True)
+    await runtime.execute(db, delegate, agent.id, "delegated-prompt")
+
+    assert "private-note" in calls[0][0]
+    assert "private-note" not in calls[1][0] and calls[1][1] == ["shared-prompt"]
+    assert "private-note" not in calls[2][0] and calls[2][1] == ["delegated-prompt"]
+
+
 async def verified(world, kind, title, body, supersedes=None):
     r = await knowledge.propose(world.db, world.p("A"), world.project.id, kind=kind, title=title,
                                 body=body, supersedes_id=supersedes)
@@ -212,13 +239,16 @@ async def test_E_debate_stops_on_budget(world):
     assert d.stop_reason == "budget"
     turns = (await debate.get(db, world.p("A"), d.id))["turns"]
     assert max(t["round"] for t in turns) < 5
+    assert all(t["kind"] != "synthesis" for t in turns)
 
 
 # ---------------- Scenario F ----------------
 async def test_F_state_survives_restart(world, tmp_path):
     import os
     db = world.db
-    a = await mk(world, "A", "persist")
+    a = await mk(world, "A", "persist", model="persist-model",
+                 model_params={"persona": "persistent"}, system_instructions="Track evidence.")
+    owner_id = world.p("A").user_id
     r = await verified(world, "requirement", "Persist", "State must survive restarts.")
     t = await tasks.create_task(db, world.p("A"), world.project.id, "Persist things")
     b = await mk(world, "B", "p2")
@@ -237,7 +267,10 @@ async def test_F_state_survives_restart(world, tmp_path):
     await dbmod.dispose_engine()  # "restart": drop every connection and in-process state
     maker = dbmod.init_engine(os.environ.get("TEST_DATABASE_URL") or url)
     async with maker() as s2:
-        assert (await s2.get(AgentDefinition, ids[0])).name == "persist"
+        saved = await s2.get(AgentDefinition, ids[0])
+        assert (saved.name, saved.owner_id, saved.model) == ("persist", owner_id, "persist-model")
+        assert saved.provider == "mock" and saved.model_params == {"persona": "persistent"}
+        assert saved.system_instructions == "Track evidence."
         assert (await s2.get(KnowledgeRecord, ids[1])).status == KnowledgeStatus.verified
         assert (await s2.get(Task, ids[2])).title == "Persist things"
         deb = await s2.get(Debate, ids[3])

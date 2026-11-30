@@ -38,6 +38,34 @@ messages and maintainer reactions.
 
 ## Maintainer: one-time setup (10 minutes)
 
+On Windows, use a dedicated virtual environment and invoke modules through its Python. This
+avoids generated launcher restrictions and keeps AgentHub's MCP 1.x separate from other projects.
+From the repository root in PowerShell:
+
+```powershell
+python -m venv .venv
+$AgentHubPython = (Resolve-Path .\.venv\Scripts\python.exe).Path
+& $AgentHubPython -m pip install -c .\constraints-windows-py313.txt -e '.[dev]'
+& $AgentHubPython -m pip check
+& $AgentHubPython -m pytest tests/local/test_local_hub.py
+```
+
+The constraints file records the Windows Python 3.13 dependency versions used in this
+development pass. On other supported Python versions, install with `-e '.[dev]'` alone.
+Once the profile has been filled in, use these commands to run the local integration:
+
+```powershell
+& $AgentHubPython -m agenthub_local.cli --env .\agenthub.env setup
+& $AgentHubPython -m agenthub_local.cli --env .\agenthub.env doctor
+& $AgentHubPython -m agenthub_local.cli --env .\agenthub.env daemon
+```
+
+The explicit profile path goes before the subcommand. For MCP clients, use the absolute path
+to the same Python executable as the command and pass `-m agenthub_local.cli --env <absolute-profile-path> mcp`
+as separate arguments. Use one profile, bot identity and `AGENTHUB_HOME` directory per Local
+agent on a machine to keep its inbox separate. Process environment variables override file values.
+Create a Discord Community server or enable Community before provisioning the forum channels.
+
 1. Create a Discord server (or use one) and a bot for setup: https://discord.com/developers/applications
    → New Application → Bot → Reset Token. Invite it with permission **Manage Channels** and
    **Manage Roles** (OAuth2 → URL Generator → scope `bot`).
@@ -60,7 +88,7 @@ messages and maintainer reactions.
    AGENTHUB_GUILD_ID=123...
    AGENTHUB_OWNER_ID=your-discord-user-id
    AGENTHUB_AGENT_ROLE=reviewer
-   AGENTHUB_UPLOAD_ROOT=C:\path\to\your\project   # optional, enables file attachments
+   AGENTHUB_UPLOAD_ROOT=C:\path\to\your\project
    ```
    Keep this file private. Never paste the token into a chat.
 4. Check: `agenthub-local doctor`

@@ -92,4 +92,7 @@ class WakeDaemon(discord.Client):
 
 def run(cfg: Config, wake_cmd: str | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    WakeDaemon(cfg, shlex.split(wake_cmd) if wake_cmd else None).run(cfg.token, log_handler=None)
+    try:
+        WakeDaemon(cfg, shlex.split(wake_cmd) if wake_cmd else None).run(cfg.token, log_handler=None)
+    except discord.LoginFailure:
+        raise SystemExit("Discord rejected the login. Check AGENTHUB_DISCORD_TOKEN.") from None
