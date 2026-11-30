@@ -98,6 +98,8 @@ class RunnerConfig:
     disable_authz: bool = False
     listen_mentions: bool = False
     allow_bot_mentions: bool = False
+    trusted_bot_ids: frozenset[str] = frozenset()
+    bot_mode: str = "workspace"
     max_hops: int = 6
     hostname: str = field(default_factory=socket.gethostname)
 
@@ -181,6 +183,15 @@ class RunnerConfig:
         disable_authz = _parse_bool(e.get("AGENTHUB_DISABLE_AUTHZ"), False)
         listen_mentions = _parse_bool(e.get("AGENTHUB_RUNNER_LISTEN_MENTIONS"), False)
         allow_bot_mentions = _parse_bool(e.get("AGENTHUB_RUNNER_ALLOW_BOT_MENTIONS"), False)
+        trusted_bot_ids = _parse_id_list(
+            "AGENTHUB_TRUSTED_BOT_IDS", e.get("AGENTHUB_TRUSTED_BOT_IDS", "")
+        )
+        bot_mode = (e.get("AGENTHUB_RUNNER_BOT_MODE") or "workspace").strip().lower()
+        if bot_mode not in VALID_MODES:
+            raise SystemExit(
+                f"AGENTHUB_RUNNER_BOT_MODE must be one of: {', '.join(VALID_MODES)}"
+            )
+        bot_mode = VALID_MODES[min(VALID_MODES.index(bot_mode), VALID_MODES.index(mode))]
         try:
             max_hops = int(e.get("AGENTHUB_MAX_HOPS", "6"))
             if not (1 <= max_hops <= 50):
@@ -218,6 +229,8 @@ class RunnerConfig:
             disable_authz=disable_authz,
             listen_mentions=listen_mentions,
             allow_bot_mentions=allow_bot_mentions,
+            trusted_bot_ids=trusted_bot_ids,
+            bot_mode=bot_mode,
             max_hops=max_hops,
         )
 
@@ -553,7 +566,8 @@ class RunnerBot(discord.Client):
 
         is_bot = bool(getattr(message.author, "bot", False))
         if is_bot:
-            if not (self.cfg.allow_bot_mentions or self.cfg.disable_authz):
+            bot_trusted = str(message.author.id) in self.cfg.trusted_bot_ids
+            if not (bot_trusted or self.cfg.allow_bot_mentions or self.cfg.disable_authz):
                 return False
             hop = extract_hop(message.content)
             if hop >= self.cfg.max_hops:
@@ -565,7 +579,7 @@ class RunnerBot(discord.Client):
                 )
                 return False
             next_hop = hop + 1
-            mode = self.cfg.mode
+            mode = self.cfg.mode if self.cfg.disable_authz else self.cfg.bot_mode
         else:
             is_owner = bool(self.allowed_user_ids) and str(message.author.id) in self.allowed_user_ids
             if not self.cfg.disable_authz and not is_owner and not self.cfg.open_to_guild:
@@ -607,7 +621,7 @@ class RunnerBot(discord.Client):
         chunks = split_discord_messages(header + result.output)
         allowed = (
             discord.AllowedMentions(users=True, roles=False, everyone=False)
-            if (self.cfg.allow_bot_mentions or self.cfg.disable_authz)
+            if (self.cfg.trusted_bot_ids or self.cfg.allow_bot_mentions or self.cfg.disable_authz)
             else discord.AllowedMentions.none()
         )
         max_messages = 3

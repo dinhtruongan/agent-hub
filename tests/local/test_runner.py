@@ -428,3 +428,49 @@ async def test_disable_authz_in_local_hub_and_server_authz(tmp_path, monkeypatch
     finally:
         monkeypatch.delenv("AGENTHUB_DISABLE_AUTHZ", raising=False)
         get_settings.cache_clear()
+
+
+async def test_runner_trusted_bot_ids_and_bot_mode(tmp_path, monkeypatch):
+    env_file = _write_env(
+        tmp_path / ".env",
+        "AGENTHUB_DISCORD_BOT_TOKEN=secret-token-12345\n"
+        "AGENTHUB_GUILD_ID=100\n"
+        "AGENTHUB_RUNNER_MODE=full\n"
+        "AGENTHUB_RUNNER_BOT_MODE=workspace\n"
+        "AGENTHUB_RUNNER_LISTEN_MENTIONS=1\n"
+        "AGENTHUB_TRUSTED_BOT_IDS=600,601\n"
+        f"AGENTHUB_RUNNER_WORKDIR={tmp_path}\n",
+    )
+    cfg = RunnerConfig.from_env(str(env_file))
+    assert cfg.trusted_bot_ids == frozenset({"600", "601"})
+    assert cfg.bot_mode == "workspace"
+    bot = RunnerBot(cfg)
+    bot._connection.user = SimpleNamespace(id=500, name="GeminiBot")
+    seen: list[str] = []
+
+    async def fake_run_agent(c, prompt):
+        seen.append(c.mode)
+        return RunResult(ok=True, output="ok", elapsed_seconds=0.1, returncode=0)
+
+    monkeypatch.setattr(runner, "run_agent", fake_run_agent)
+
+    class FakeChannel:
+        id = 10
+
+        async def send(self, content, *, allowed_mentions=None):
+            pass
+
+    ch = FakeChannel()
+
+    def msg(author_id: int):
+        return SimpleNamespace(
+            author=SimpleNamespace(id=author_id, name="b", bot=True),
+            guild=SimpleNamespace(id=100),
+            channel=ch,
+            content="<@500> check task",
+            mentions=[SimpleNamespace(id=500)],
+        )
+
+    assert await bot.handle_mention(msg(999)) is False
+    assert await bot.handle_mention(msg(600)) is True
+    assert seen == ["workspace"]
