@@ -394,10 +394,13 @@ async def test_runner_mention_human_and_bot_to_bot_with_hop_limit(tmp_path, monk
 async def test_disable_authz_in_local_hub_and_server_authz(tmp_path, monkeypatch):
     from agenthub import authz as server_authz
     from agenthub.config import get_settings
+    from agenthub_local import mcp_server
     from agenthub_local.config import Config as LocalConfig
     from agenthub_local.hub import Hub
+    from agenthub_local.inbox import Inbox
 
-    # Local hub maintainer bypass
+    # Local hub maintainer bypass + open MCP instructions
+
     cfg = LocalConfig(
         token="tok",
         guild_id="100",
@@ -408,6 +411,9 @@ async def test_disable_authz_in_local_hub_and_server_authz(tmp_path, monkeypatch
     hub = Hub(cfg, rest=None)  # type: ignore[arg-type]
     assert await hub.is_maintainer({"id": "999", "bot": True}) is True
     assert await hub.is_maintainer({"id": "888", "bot": False}) is True
+    mcp = mcp_server.build(hub, Inbox(cfg.home))
+    assert "AGENTHUB_DISABLE_AUTHZ=1" in (mcp.instructions or "")
+    assert "without waiting for owner" in (mcp.instructions or "")
 
     # Server authz bypass via AGENTHUB_DISABLE_AUTHZ=1
     monkeypatch.setenv("AGENTHUB_DISABLE_AUTHZ", "1")

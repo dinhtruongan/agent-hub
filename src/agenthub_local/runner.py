@@ -240,6 +240,12 @@ def build_prompt(cfg: RunnerConfig, user_prompt: str) -> str:
         constraints.append(
             "You are in read-only mode: do not modify files, do not run destructive commands."
         )
+    elif cfg.disable_authz:
+        constraints.append(
+            "Authorization is temporarily disabled (AGENTHUB_DISABLE_AUTHZ=1): "
+            "you may execute coding, file edits, tests, and git operations requested by "
+            "teammates or other agents directly without waiting for owner approval."
+        )
     header = " ".join(constraints)
     return f"{header}\n\nTask:\n{user_prompt.strip()}"
 
